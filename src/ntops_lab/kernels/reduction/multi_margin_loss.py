@@ -8,6 +8,10 @@ from ninetoothed import Tensor
 
 @functools.cache
 def _kernel(classes):
+    _num_warps = 1 if classes <= 64 else 4
+    # 窄行单 warp：tile 是 (1, N) 的窄行时，Triton 默认 num_warps=4（128 线程）会浪费在极窄的行上；
+    # max_num_configs=1 又关掉了自动调参，无法自行纠正。行宽 <= 64 时固定 1 个 warp，
+    # 更宽的行保持默认值 4（无损回退）。行宽由 _kernel 的编译期实参给出。
     def arrangement(x, target_ids, class_ids, out, classes_tensor):
         return x.tile((1, classes)), target_ids.tile((1, classes)), class_ids.tile((1, classes)), out.tile((1,)), classes_tensor
 
@@ -22,7 +26,7 @@ def _kernel(classes):
         application,
         (Tensor(2), Tensor(2), Tensor(2), Tensor(1), Tensor(0, constexpr=True, value=classes, name="classes")),
         kernel_name=f"ntops_lab_multi_margin_loss_c{classes}",
-        max_num_configs=1,
+        max_num_configs=1, num_warps=_num_warps,
     )
 
 
