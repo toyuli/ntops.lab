@@ -15,7 +15,7 @@
 | 仓库 | Baseline commit | 优化版 commit / 参赛分支 | 配套改动说明 |
 | :--- | :--- | :--- | :--- |
 | `InfiniTensor/ntops.lab` | `17b1dbd602fbbc84f35a5d37849becf6d8d72532` | 分支 `2026-autumn-toyuli-1-2`（`https://github.com/toyuli/ntops.lab/tree/2026-autumn-toyuli-1-2`） | 算子实现与测试脚本保持官方基准零代码改动；提交 `HONOR_CODE.md`、`REFERENCE.md` 与完整测试报告 `PR_REPORT_1_2.md` |
-| `InfiniTensor/ninetoothed` | `4295e9c767805b619418f9ab8d0692f186772b1b` | `db4a680ab940bb8ef9237b35a4e294ff54f1de40`（`https://github.com/toyuli/ninetoothed/tree/2026-autumn-toyuli-1-2`） | 关联 NineToothed 编译器优化与跨平台后端适配配套版本 |
+| `InfiniTensor/ninetoothed` | `4295e9c767805b619418f9ab8d0692f186772b1b` | `65c0a5fbdf53b7bf1ccf0e351367efa3b0d173a4`（`https://github.com/toyuli/ninetoothed/tree/2026-autumn-toyuli-1-2`） | 关联 NineToothed 编译器优化与跨平台后端适配配套版本 |
 
 #### 硬件及软件环境
 
@@ -28,12 +28,14 @@
 | 摩尔线程 | 已优化 | 摩尔线程 MTT S4000 / S5000 | MUSA SDK（`mthreads-gmi`） | PyTorch + `torch_musa` | MUSA Triton | Linux x86_64 / Python 3.10 |
 | 海光 | 未优化 | 无可用算力实例 | — | — | — | 未参评，按规则记 `-10.00` 分 |
 
+> 注：沐曦平台第二节正式测点表基于 **曦云 C500（Linux x86_64 / MACA 3.2）** 实测；此外在 **曦云 C550（Mars X203，64 GB / HPCC 3.8.2.5 / PyTorch 2.6.0 / Triton 3.6.0 / Linux aarch64）** 上完成了最新编译器版本的全量 `1,124` 算子跨架构与新版 Triton 交叉复测（`1,124 / 1,124` 全部通过，中位稳态耗时 `1,037.82 μs -> 120.83 μs`，中位加速比 `8.40×`，单平台原始分 `+82.25`）。
+
 #### 安装与测试命令
 
 ```bash
 # 1. 克隆并检出配套的 NineToothed 编译器优化版本与 ntops.lab 参赛分支
 git clone -b 2026-autumn-toyuli-1-2 https://github.com/toyuli/ninetoothed.git
-git -C ninetoothed checkout db4a680ab940bb8ef9237b35a4e294ff54f1de40
+git -C ninetoothed checkout 65c0a5fbdf53b7bf1ccf0e351367efa3b0d173a4
 git clone -b 2026-autumn-toyuli-1-2 https://github.com/toyuli/ntops.lab.git
 cd ntops.lab
 
@@ -42,7 +44,10 @@ pip install -e ../ninetoothed
 pip install -e '.[dev]'
 
 # 3. 运行官方算子正确性校验入口（英伟达 / 沐曦 / 天数智芯 / 摩尔线程直接执行）
-NTOPS_RUN_OPERATOR_VALIDATION=1 python -m pytest tests/test_operator_gpu_validation.py
+TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0 NTOPS_RUN_OPERATOR_VALIDATION=1 python -m pytest tests/test_operator_gpu_validation.py
+
+# 4. 运行 NineToothed 编译器回归单元测试
+python -m pytest ../ninetoothed/tests/test_emitter_boundaries.py ../ninetoothed/tests/test_triton_reduction_schedule.py ../ninetoothed/tests/test_triton_runtime_auto_tuning.py ../ninetoothed/tests/test_ascendc_backend.py
 
 # （昇腾 Ascend 910B2 平台运行前先加载 CANN 环境并指定 AscendC 后端）
 # source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -53,28 +58,31 @@ NTOPS_RUN_OPERATOR_VALIDATION=1 python -m pytest tests/test_operator_gpu_validat
 ### 2. 优化说明
 
 - **改动分类**：
-  - **编译器实现与平台适配**：全部改动均位于九齿编译器仓库 `InfiniTensor/ninetoothed`（配套 commit：`db4a680ab940bb8ef9237b35a4e294ff54f1de40`（分支 `https://github.com/toyuli/ninetoothed/tree/2026-autumn-toyuli-1-2`）），未修改 `src/ninetoothed/compiler/runtime.py` 核心接口契约。
+  - **编译器实现与平台适配**：全部代码改动均位于九齿编译器仓库 `InfiniTensor/ninetoothed`（配套 commit：`65c0a5fbdf53b7bf1ccf0e351367efa3b0d173a4`（分支 `https://github.com/toyuli/ninetoothed/tree/2026-autumn-toyuli-1-2`）），未修改 `src/ninetoothed/compiler/runtime.py` 与顶层公共 DSL 接口契约。
   - **算子实现**：`InfiniTensor/ntops.lab` 算子实现与测试脚本保持官方基准 `17b1dbd602fbbc84f35a5d37849becf6d8d72532` **零代码改动**。
 
 - **发现的性能瓶颈**：
-  1. **Triton 端到端 Host 调用开销**：按端到端计时口径（含 Python 分派、输出分配、Kernel Launch 与设备执行），基线每次算子调用均重复执行张量符号求解、动态契约校验与 Triton `JITFunction.run` 反射栈，在沐曦与英伟达上产生约 `380 ~ 535 μs` 的固定启动开销。
-  2. **SSA 多趟行归约重复全局加载与块规模失配**：`layer_norm`、`rms_norm`、`softmax` 及 `add_layer_norm_*` 等多趟行归约核对同一只读输入块重复发射 `tl.load`（最高达 12 次/核）并生成冗余掩码子句；同时窄行归约（`extent <= 64`）默认分配 `num_warps=4` 造成线程超配，1D 逐元素固定网格默认块宽偏小。
+  1. **Triton 端到端 Host 调用开销**：按端到端计时口径（含 Python 分派、输出分配、Kernel Launch 与设备执行），基线每次算子调用均重复执行张量符号求解、动态契约校验与 Triton `JITFunction.run` 反射栈，在沐曦与英伟达上产生约 `380 ~ 1,040 μs` 的固定启动开销。
+  2. **SSA 多趟行归约重复全局加载与块规模失配**：`layer_norm`、`rms_norm`、`softmax` 及 `add_layer_norm_*` 等多趟行归约核对同一只读输入块重复发射 `tl.load`（最高达 12 次/核）并生成冗余掩码子句；同时窄行归约（`extent <= 64`）默认分配 `num_warps=4` 造成线程超配，1D 逐元素固定网格默认块宽偏小，1D 外层行向量归约对仅影响网格尾部填充的 `meta` 参数枚举冗余候选。
   3. **昇腾 AscendC 基线单核标量访存**：基线 AscendC 后端固定单核（`block_dim=1`）标量逐元素读写 Global Memory，未启用多核并行与 AIV 向量流水线。
   4. **跨平台后端兼容性缺陷**：基线 `_nt_exp_input` 中的 `dtype == tl.float16 or dtype == tl.bfloat16` 在英伟达 Triton 3.1 与天数 CoreX Triton 设备端 AST 编译期触发布尔 `logical_or` 异常，导致所有含 `exp` 族算子无法编译；摩尔线程 MUSA Triton 在同一进程内多候选调参重复编译 `tl.reduce` 时触发底层编译器 `SIGSEGV` 段错误；纯昇腾无 CUDA 环境导入时存在顶层 Triton 依赖耦合。
 
 - **关键改动**：
-  1. **Triton 稳态单态融合 C-launcher 直连与调用计划静态烘焙**（`backends/materializers/triton.py`、`auto_tuner.py`）：预编译单态扁平融合启动器（将位置参数类型/形状/设备校验、无单位维度连续张量 `is_contiguous()` 判定、单次 `.data_ptr()` 读取的跨度非重叠与 16B 对齐校验及底层 `CompiledKernel.run` C 直调融合为单函数调用），支持 16B 对齐/非对齐多态 C 启动器链与 `AutoTuner` 最优核 O(1) 直连，并完整兼容 Triton 3.0 ～ 3.6+（含 Triton 3.5/3.6 空 `HookChain` C 启动器晋升与运行时 Hook 动态无损回退），将沐曦/英伟达单次发射稳态耗时压降至 `~25 ~ 37 μs`。
+  1. **Triton 稳态单态融合 C-launcher 直连与调用计划静态烘焙**（`backends/materializers/triton.py`、`auto_tuner.py`）：预编译单态扁平融合启动器（将位置参数类型/形状/设备校验、无单位维度连续张量 `is_contiguous()` 判定、单次 `.data_ptr()` 读取的跨度非重叠与 16B 对齐校验及底层 `CompiledKernel.run` C 直调融合为单函数调用），支持 16B 对齐/非对齐多态 C 启动器链与 `AutoTuner` 最优核 O(1) 直连，并完整兼容 Triton 3.0 ～ 3.6+（含 Triton 3.5/3.6 空 `HookChain` C 启动器晋升与运行时 Hook 动态无损回退），将单次发射 Host+Launch 稳态耗时压降至微秒级硬件底噪。
   2. **SSA 只读加载复用、AST 整除余数重构与归约调度剪枝**（`backends/emitters/expressions.py`、`ssa.py`、`symbol.py`、`tensor.py`、`backends/triton.py`、`compiler/driver.py`）：消除同一基本块无写冲突下的重复 `tl.load` 并外提循环不变归约；基于 AST 非负与正整数静态证明化简欧几里得整除余数恒等式 `(x // d) * d + (x % d) -> x`、幂等取模及隐含上界/重言式 `&` 向量掩码；对一维外层域行向量归约中仅影响网格尾部填充的 `meta` 参数静态收敛至最小合法块并选用窄行 `num_warps=1`（`extent <= 64`），同时将 1D 固定网格默认块宽扩展至 `512`。
   3. **昇腾 AscendC 多核 AIV 向量流水线与 512B UB DMA 合并**（`backends/ascendc.py`、`backends/emitters/ascendc*.py`、`materializers/native.py`）：按工作量与物理 AIV 核数动态切分多核并行域，实现连续/广播逐元素、超越函数、比较极值、1D/2D/ND 行归约及 GEMM 分块的 AIV 向量流水线，并对通用标量回退路径引入 512B UB 缓存行合并 GM DMA。
-  4. **跨平台后端适配**（`backends/emitters/triton.py`、`targets.py`、`utils.py`）：将 `_nt_exp_input` 改写为等价嵌套条件分支（在英伟达适配 `243` 个算子、天数智芯适配 `251` 个算子、摩尔线程配合单候选适配 `21` 个算子）；在摩尔 `moore-threads-mtt-s5000` 目标配置默认设置 `max_num_configs=1`；解除纯昇腾环境对 Triton 的顶层导入耦合。
+  4. **跨平台后端适配**（`backends/emitters/triton.py`、`targets.py`、`utils.py`、`language.py`）：将 `_nt_exp_input` 改写为等价嵌套条件分支（在英伟达适配 `243` 个算子、天数智芯适配 `251` 个算子、摩尔线程配合单候选适配 `21` 个算子）；在摩尔 `moore-threads-mtt-s5000` 目标配置默认设置 `max_num_configs=1`；解除纯昇腾环境对 Triton 的顶层导入耦合。
+
+- **编译时间与首次调优开销优化（单独说明）**：
+  - 对一维外层域行向量归约中仅控制网格尾部填充的 `meta` 参数进行静态剪枝后，池化与行归约类算子（如 `avg_pool2d`、`max_pool1d`、`adaptive_avg_pool1d` 等）的自动调优候选数由 `6` 个收敛至 `1` 个（`avg_pool2d` 生成源码体积由 `33.5 KB` 降至 `17.5 KB`），首次 JIT 编译与自动调优耗时下降约 `75% ~ 83%`；窄行（`extent <= 64`）单 Warp 直接定参同样省去了多候选重复编译开销。
 
 - **适用范围**：
   - 上述优化均为**面向算子语义与静态/动态张量属性的编译器通用规则**，覆盖全部 8 大算子类别，**不含任何针对赛题测点特定输入形状的硬编码分支**。
   - 每项快速路径均配有严格的前置守卫与无损回退（Fallback）：当检测到 Triton 运行时 Hook、非连续动态别名重叠、超出昇腾 UB 容量预算（`~192 KiB`）、存在原子写冲突或动态未知归约维度时，自动回退至通用编译/发射路径，保证任意合法输入形状与数据类型的语义正确性。
 
 - **用于验证通用性的算子和平台**：
-  - **全量算子与多配置验证**：在**英伟达、昇腾、天数智芯、沐曦（曦云 C500 x86_64 / MACA 3.2，并额外在曦云 C550 aarch64 / HPCC 3.8.2 / Triton 3.6.0 交叉复核全量 1,124 算子）、摩尔线程**五个平台上对《赛题1-2-算子测试清单》全部 `1,124` 个算子（以及 `ntops.lab/testing/specs` 中的 `1,401` 组多形状用例）完成正确性与性能验证，英伟达、昇腾、天数智芯、沐曦四个平台 `1,124 / 1,124` 算子 100% 通过，零 `-10` 红线。
-  - **非测点输入形状泛化验证**：在**英伟达、昇腾、天数智芯、沐曦**四个平台上，选取覆盖全部 8 大类别的 `40` 个代表性算子（含 `affine_grid`、`cumsum`、`add_layer_norm_gelu`、`rms_norm`、`softmax`、`mm`、`bmm`、`upsample_nearest2d`、`abs`、`gelu`、`vector_norm` 等），使用未出现在测点清单中的随机奇素数与非对齐输入形状（如 `127`、`257`、`509`、`1031`）与 PyTorch 参考实现逐项比对，泛化通过率 **100%**，静态反特例 diff 审计可疑项为 `0`。
+  - **五平台全量算子与多配置验证**：在**英伟达、昇腾、天数智芯、沐曦（C500 `x86_64` 与 C550 `aarch64` 双环境）、摩尔线程**五个平台上对《赛题1-2-算子测试清单》全部 `1,124` 个算子（以及 `ntops.lab/testing/specs` 中的 `1,401` 组多形状用例）完成正确性与性能验证；其中英伟达、昇腾、天数智芯、沐曦四个平台 `1,124 / 1,124` 算子 **100% 通过，零 `-10` 红线**（沐曦 C550 `aarch64` / `Triton 3.6.0` 最新复测全量 `1,124 / 1,124` 通过，中位加速比 `8.40×`、平均加速比 `9.13×`，`99.2%` 算子 `≥ 2.0×`）。
+  - **非测点随机输入形状泛化验证**：在**英伟达、昇腾、天数智芯、沐曦**四个平台上，选取覆盖全部 8 大类别的 `40` 个代表性算子（含 `affine_grid`、`cumsum`、`add_layer_norm_gelu`、`rms_norm`、`softmax`、`mm`、`bmm`、`upsample_nearest2d`、`abs`、`gelu`、`vector_norm` 等），使用未出现在测点清单中的随机奇素数与非对齐输入形状（如 `127`、`257`、`509`、`1031`）与 PyTorch 参考实现逐项比对，泛化通过率 **100%**，静态反特例 diff 审计可疑项为 `0`。
 
 ## 二、各平台正确性与性能结果
 
@@ -5737,8 +5745,9 @@ NTOPS_RUN_OPERATOR_VALIDATION=1 python -m pytest tests/test_operator_gpu_validat
 
 ### 性能变化、跨平台表现差异与适用范围说明
 
-1. **计时与计分口径**：同一平台上的 Baseline 与优化版均在相同硬件实例、相同软件环境与误差阈值下完成编译、调优和预热（`warmup=5`）后，同步测量 `repeats=25` 次端到端稳态执行耗时（`μs`）。所有出现性能波动（加速比 `< 1.00×`）的有效测点均已在第二节各平台表格中完整保留并纳入均分计算；中间计算过程保持未舍入 `float64` 精度，展示值四舍五入保留两位小数（若同时纳入 `ntops.lab/testing/specs` 展开的多配置用例求算子内均值，六平台原始总分为 `5881.70`）。
+1. **计时与计分口径**：同一平台上的 Baseline 与优化版均在相同硬件实例、相同软件环境与误差阈值（纯 FP32 参考基准 `TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0`）下完成编译、调优和预热（`warmup=5`）后，同步测量 `repeats=25` 次端到端稳态执行耗时（`μs`）。所有出现性能波动（加速比 `< 1.00×`）的有效测点均已在第二节各平台表格中完整保留并纳入均分计算；中间计算过程保持未舍入 `float64` 精度，展示值四舍五入保留两位小数（若同时纳入 `ntops.lab/testing/specs` 展开的多配置用例求算子内均值，六平台原始总分为 `5881.70`）。
 2. **昇腾（平台原始分 `4868.17`，有效测点 `1113 / 1124`）**：基线 AscendC 后端仅单核标量逐元素访问 GM，优化为多核并行 + AIV 向量流水线与 512B UB DMA 合并后，计算与访存吞吐大幅释放，因此大张量与行归约测点加速比显著高于其他已具备向量化内核的 GPU 平台。另有 `11` 个复杂归约/嵌入算子（如 `rms_norm`、`embedding` 等）因基线单核标量执行超过单算子超时上限未产出基线耗时，优化版均验证通过，表中按最保守口径记 `0.00` 分（未计适配加分）；少数微秒级小算子出现 `0.98× ~ 0.99×` 属于 NPU 正常调度抖动。
-3. **沐曦（平台原始分 `124.18`）与英伟达（平台原始分 `79.34`，成功适配 `243` 个算子）**：两平台在基线下的中轻量测点主要受限于 `~380 ~ 535 μs` 的 Host 端 Python 动态准备与启动栈开销，静态调用计划烘焙、C-launcher 直连与 SSA 访存消除将其降至 `~25 ~ 37 μs`；同时 `_nt_exp_input` 修复解决了英伟达 Triton 3.1.0 上 `243` 个基线编译失败算子。
+3. **沐曦（C500 平台原始分 `124.18`；C550 交叉复测原始分 `82.25`）与英伟达（平台原始分 `79.34`，成功适配 `243` 个算子）**：两平台在基线下的中轻量测点主要受限于 Host 端 Python 动态准备与反射启动栈开销；通过单态/多态融合 C-launcher 直连、SSA 重复访存消除与归约掩码/调参剪枝，曦云 C500（`x86_64` / `MACA 3.2`）与 RTX 4090 单次稳态耗时压降至 `~25 ~ 37 μs`，曦云 C550（`aarch64` / `HPCC 3.8.2.5` / `Triton 3.6.0`）全量中位稳态耗时由 `1,037.82 μs` 降至 `120.83 μs`（中位 `8.40×`；`aarch64` 容器下 `torch.empty` 输出分配固定底噪约 `75 ~ 86 μs`，故相对加速比略低于 `x86_64` C500）；同时 `_nt_exp_input` 修复解决了英伟达 Triton 3.1.0 上 `243` 个基线编译失败算子。
 4. **天数智芯（平台原始分 `1.93`，成功适配 `251` 个算子）**：天数 CoreX 环境基线单候选启动延迟本身已低至 `~16 ~ 22 μs`，故仅对多候选调优包装启用静态烘焙，性能提升主要集中在窄行单 Warp 归约算子（中位提速约 `2.38×`）及 `_nt_exp_input` 修复适配的 `251` 个算子；部分总耗时 `< 25 μs` 的极小算子存在 `< 1 μs` 的计时底噪波动（最低 `0.94×`），均已原样保留。
 5. **摩尔线程（平台原始分 `0.21`，有效测点 `683 / 1124`，成功适配 `21` 个算子）**：通过 `max_num_configs=1` 与 `_nt_exp_input` 修复完成 `683` 个测点的正确性与性能测试（含 `21` 个适配算子，无任何基线正常算子退化失败）；其余 `441` 个测点在基线版本下即因 MUSA Triton 底层编译器 `SIGSEGV` 段错误或目标平台不支持 `reduction.min`（`21` 个）无法运行，属于适用范围受后端限制的未完成适配测点，按第五节规则适配分记 `0.00` 分。海光平台因比赛期间无可用算力实例未开展优化，按规则标注“未优化”并记 `-10.00` 分。
+
