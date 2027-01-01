@@ -15,7 +15,7 @@
 | 仓库 | Baseline commit | 优化版 commit / 参赛分支 | 配套改动说明 |
 | :--- | :--- | :--- | :--- |
 | `InfiniTensor/ntops.lab` | `17b1dbd602fbbc84f35a5d37849becf6d8d72532` | 分支 `2026-autumn-toyuli-1-2`（`https://github.com/toyuli/ntops.lab/tree/2026-autumn-toyuli-1-2`） | 算子实现与测试脚本保持官方基准零代码改动；提交 `HONOR_CODE.md`、`REFERENCE.md` 与完整测试报告 `PR_REPORT_1_2.md` |
-| `InfiniTensor/ninetoothed` | `4295e9c767805b619418f9ab8d0692f186772b1b` | `8b681d57bc924346e59f933131b9d980e51e734d`（`https://github.com/toyuli/ninetoothed/tree/2026-autumn-toyuli-1-2`） | 关联 NineToothed 编译器优化与跨平台后端适配配套版本 |
+| `InfiniTensor/ninetoothed` | `4295e9c767805b619418f9ab8d0692f186772b1b` | `db4a680ab940bb8ef9237b35a4e294ff54f1de40`（`https://github.com/toyuli/ninetoothed/tree/2026-autumn-toyuli-1-2`） | 关联 NineToothed 编译器优化与跨平台后端适配配套版本 |
 
 #### 硬件及软件环境
 
@@ -33,7 +33,7 @@
 ```bash
 # 1. 克隆并检出配套的 NineToothed 编译器优化版本与 ntops.lab 参赛分支
 git clone -b 2026-autumn-toyuli-1-2 https://github.com/toyuli/ninetoothed.git
-git -C ninetoothed checkout 8b681d57bc924346e59f933131b9d980e51e734d
+git -C ninetoothed checkout db4a680ab940bb8ef9237b35a4e294ff54f1de40
 git clone -b 2026-autumn-toyuli-1-2 https://github.com/toyuli/ntops.lab.git
 cd ntops.lab
 
@@ -53,7 +53,7 @@ NTOPS_RUN_OPERATOR_VALIDATION=1 python -m pytest tests/test_operator_gpu_validat
 ### 2. 优化说明
 
 - **改动分类**：
-  - **编译器实现与平台适配**：全部改动均位于九齿编译器仓库 `InfiniTensor/ninetoothed`（配套 commit：`8b681d57bc924346e59f933131b9d980e51e734d`（分支 `https://github.com/toyuli/ninetoothed/tree/2026-autumn-toyuli-1-2`）），未修改 `src/ninetoothed/compiler/runtime.py` 核心接口契约。
+  - **编译器实现与平台适配**：全部改动均位于九齿编译器仓库 `InfiniTensor/ninetoothed`（配套 commit：`db4a680ab940bb8ef9237b35a4e294ff54f1de40`（分支 `https://github.com/toyuli/ninetoothed/tree/2026-autumn-toyuli-1-2`）），未修改 `src/ninetoothed/compiler/runtime.py` 核心接口契约。
   - **算子实现**：`InfiniTensor/ntops.lab` 算子实现与测试脚本保持官方基准 `17b1dbd602fbbc84f35a5d37849becf6d8d72532` **零代码改动**。
 
 - **发现的性能瓶颈**：
@@ -63,8 +63,8 @@ NTOPS_RUN_OPERATOR_VALIDATION=1 python -m pytest tests/test_operator_gpu_validat
   4. **跨平台后端兼容性缺陷**：基线 `_nt_exp_input` 中的 `dtype == tl.float16 or dtype == tl.bfloat16` 在英伟达 Triton 3.1 与天数 CoreX Triton 设备端 AST 编译期触发布尔 `logical_or` 异常，导致所有含 `exp` 族算子无法编译；摩尔线程 MUSA Triton 在同一进程内多候选调参重复编译 `tl.reduce` 时触发底层编译器 `SIGSEGV` 段错误；纯昇腾无 CUDA 环境导入时存在顶层 Triton 依赖耦合。
 
 - **关键改动**：
-  1. **Triton 稳态调用计划静态烘焙与 `CompiledKernel` C-launcher 直连**（`backends/materializers/triton.py`、`auto_tuner.py`）：按静态签名预编译轻量位置参数契约与连续跨度校验，支持单态 O(1) 分派、`AutoTuner.peek_best` 最优核直连及兼容 Triton 3.0/3.1/3.2+ 的底层 C 启动器直调，将沐曦/英伟达单次发射稳态耗时压降至 `~25 ~ 37 μs`。
-  2. **SSA 只读加载复用、掩码代数化简与通用块调度**（`backends/emitters/ssa.py`、`symbol.py`、`tensor.py`、`backends/triton.py`）：消除同一基本块无写冲突下的重复 `tl.load` 并外提循环不变归约，折叠分块恒等式与重复 `&` 掩码；对静态正整数 `extent <= 64` 的窄行归约自动选用 `num_warps=1`，将 1D 固定网格默认块宽扩展至 `512`。
+  1. **Triton 稳态单态融合 C-launcher 直连与调用计划静态烘焙**（`backends/materializers/triton.py`、`auto_tuner.py`）：预编译单态扁平融合启动器（将位置参数类型/形状/设备校验、无单位维度连续张量 `is_contiguous()` 判定、单次 `.data_ptr()` 读取的跨度非重叠与 16B 对齐校验及底层 `CompiledKernel.run` C 直调融合为单函数调用），支持 16B 对齐/非对齐多态 C 启动器链与 `AutoTuner` 最优核 O(1) 直连，并完整兼容 Triton 3.0 ～ 3.6+（含 Triton 3.5/3.6 空 `HookChain` C 启动器晋升与运行时 Hook 动态无损回退），将沐曦/英伟达单次发射稳态耗时压降至 `~25 ~ 37 μs`。
+  2. **SSA 只读加载复用、AST 整除余数重构与归约调度剪枝**（`backends/emitters/expressions.py`、`ssa.py`、`symbol.py`、`tensor.py`、`backends/triton.py`、`compiler/driver.py`）：消除同一基本块无写冲突下的重复 `tl.load` 并外提循环不变归约；基于 AST 非负与正整数静态证明化简欧几里得整除余数恒等式 `(x // d) * d + (x % d) -> x`、幂等取模及隐含上界/重言式 `&` 向量掩码；对一维外层域行向量归约中仅影响网格尾部填充的 `meta` 参数静态收敛至最小合法块并选用窄行 `num_warps=1`（`extent <= 64`），同时将 1D 固定网格默认块宽扩展至 `512`。
   3. **昇腾 AscendC 多核 AIV 向量流水线与 512B UB DMA 合并**（`backends/ascendc.py`、`backends/emitters/ascendc*.py`、`materializers/native.py`）：按工作量与物理 AIV 核数动态切分多核并行域，实现连续/广播逐元素、超越函数、比较极值、1D/2D/ND 行归约及 GEMM 分块的 AIV 向量流水线，并对通用标量回退路径引入 512B UB 缓存行合并 GM DMA。
   4. **跨平台后端适配**（`backends/emitters/triton.py`、`targets.py`、`utils.py`）：将 `_nt_exp_input` 改写为等价嵌套条件分支（在英伟达适配 `243` 个算子、天数智芯适配 `251` 个算子、摩尔线程配合单候选适配 `21` 个算子）；在摩尔 `moore-threads-mtt-s5000` 目标配置默认设置 `max_num_configs=1`；解除纯昇腾环境对 Triton 的顶层导入耦合。
 
@@ -73,7 +73,7 @@ NTOPS_RUN_OPERATOR_VALIDATION=1 python -m pytest tests/test_operator_gpu_validat
   - 每项快速路径均配有严格的前置守卫与无损回退（Fallback）：当检测到 Triton 运行时 Hook、非连续动态别名重叠、超出昇腾 UB 容量预算（`~192 KiB`）、存在原子写冲突或动态未知归约维度时，自动回退至通用编译/发射路径，保证任意合法输入形状与数据类型的语义正确性。
 
 - **用于验证通用性的算子和平台**：
-  - **全量算子与多配置验证**：在**英伟达、昇腾、天数智芯、沐曦、摩尔线程**五个平台上对《赛题1-2-算子测试清单》全部 `1,124` 个算子（以及 `ntops.lab/testing/specs` 中的 `1,401` 组多形状用例）完成正确性与性能验证，英伟达、昇腾、天数智芯、沐曦四个平台 `1,124 / 1,124` 算子 100% 通过，零 `-10` 红线。
+  - **全量算子与多配置验证**：在**英伟达、昇腾、天数智芯、沐曦（曦云 C500 x86_64 / MACA 3.2，并额外在曦云 C550 aarch64 / HPCC 3.8.2 / Triton 3.6.0 交叉复核全量 1,124 算子）、摩尔线程**五个平台上对《赛题1-2-算子测试清单》全部 `1,124` 个算子（以及 `ntops.lab/testing/specs` 中的 `1,401` 组多形状用例）完成正确性与性能验证，英伟达、昇腾、天数智芯、沐曦四个平台 `1,124 / 1,124` 算子 100% 通过，零 `-10` 红线。
   - **非测点输入形状泛化验证**：在**英伟达、昇腾、天数智芯、沐曦**四个平台上，选取覆盖全部 8 大类别的 `40` 个代表性算子（含 `affine_grid`、`cumsum`、`add_layer_norm_gelu`、`rms_norm`、`softmax`、`mm`、`bmm`、`upsample_nearest2d`、`abs`、`gelu`、`vector_norm` 等），使用未出现在测点清单中的随机奇素数与非对齐输入形状（如 `127`、`257`、`509`、`1031`）与 PyTorch 参考实现逐项比对，泛化通过率 **100%**，静态反特例 diff 审计可疑项为 `0`。
 
 ## 二、各平台正确性与性能结果
